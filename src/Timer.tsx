@@ -29,10 +29,12 @@ const Digit = ({ value }: { value: string }) => {
 
 const Timer = ({ timeMinutes }: TimerProps) => {
 	const [mode, setMode] = useState<TimerMode>('following');
-	const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
+	const [remainingMs, setRemainingMs] = useState<number | null>(null);
 	const audioContextRef = useRef<AudioContext | null>(null);
+	const deadlineRef = useRef<number | null>(null);
 	const completionHandledRef = useRef(false);
-	const displaySeconds = mode === 'following' ? Math.max(0, Math.round(timeMinutes * 60)) : (remainingSeconds ?? 0);
+	const displaySeconds =
+		mode === 'following' ? Math.max(0, Math.round(timeMinutes * 60)) : Math.ceil(Math.max(0, remainingMs ?? 0) / 1000);
 	const hours = Math.floor(displaySeconds / 3600);
 	const minutes = Math.floor((displaySeconds % 3600) / 60);
 	const seconds = displaySeconds % 60;
@@ -73,28 +75,44 @@ const Timer = ({ timeMinutes }: TimerProps) => {
 
 	useEffect(() => {
 		if (mode !== 'running') return undefined;
-		const interval = window.setInterval(() => {
-			setRemainingSeconds((current) => (current === null ? null : Math.max(0, current - 1)));
-		}, 1000);
-		return () => window.clearInterval(interval);
+		const updateRemaining = () => {
+			const deadline = deadlineRef.current;
+			if (deadline !== null) setRemainingMs(Math.max(0, deadline - Date.now()));
+		};
+		const interval = window.setInterval(updateRemaining, 250);
+		document.addEventListener('visibilitychange', updateRemaining);
+		updateRemaining();
+		return () => {
+			window.clearInterval(interval);
+			document.removeEventListener('visibilitychange', updateRemaining);
+		};
 	}, [mode]);
 
 	useEffect(() => {
-		if (mode === 'running' && remainingSeconds === 0 && !completionHandledRef.current) {
+		if (mode === 'running' && remainingMs === 0 && !completionHandledRef.current) {
 			completionHandledRef.current = true;
+			deadlineRef.current = null;
 			playAlarm();
-			setRemainingSeconds(null);
+			setRemainingMs(null);
 			setMode('following');
 		}
 		if (mode !== 'running') completionHandledRef.current = false;
-	}, [mode, playAlarm, remainingSeconds]);
+	}, [mode, playAlarm, remainingMs]);
 
 	const onPlayPause = () => {
 		if (mode === 'running') {
+			const remaining = Math.max(0, (deadlineRef.current ?? Date.now()) - Date.now());
+			if (remaining === 0) {
+				setRemainingMs(0);
+				return;
+			}
+			deadlineRef.current = null;
+			setRemainingMs(remaining);
 			setMode('paused');
 			return;
 		}
 		if (mode === 'paused') {
+			deadlineRef.current = Date.now() + (remainingMs ?? 0);
 			setMode('running');
 			return;
 		}
@@ -107,12 +125,15 @@ const Timer = ({ timeMinutes }: TimerProps) => {
 		} catch {
 			// Audio is optional; the countdown can still run without it.
 		}
-		setRemainingSeconds(Math.max(0, Math.round(timeMinutes * 60)));
+		const durationMs = Math.max(0, Math.round(timeMinutes * 60)) * 1000;
+		deadlineRef.current = Date.now() + durationMs;
+		setRemainingMs(durationMs);
 		setMode('running');
 	};
 
 	const onStop = () => {
-		setRemainingSeconds(null);
+		deadlineRef.current = null;
+		setRemainingMs(null);
 		setMode('following');
 	};
 
